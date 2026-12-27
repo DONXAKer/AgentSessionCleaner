@@ -121,7 +121,7 @@ class Cleaner(unittest.TestCase):
             payload = {"scan_id": live, "session_ids": [row.uid]}
             for operation in ("options", "preview"):
                 self.assertEqual(
-                    client.post("/api/deletions/" + operation, json=payload).status_code, 400
+                    client.post("/api/deletions/" + operation, json=payload).status_code, 409
                 )
             progress.stage = "analysis"
             progress.publish(force=True)
@@ -706,6 +706,48 @@ class Cleaner(unittest.TestCase):
         with patch("os.link", side_effect=OSError("unsupported")), self.assertRaises(OSError):
             self.adapter.update_index(self.s.as_dict(), self.root / "backup")
         self.assertEqual(self.index.read_bytes(), original)
+
+    def test_sort_columns_and_changed_scan(self):
+        try:
+            from fastapi.testclient import TestClient
+        except (RuntimeError, ImportError):
+            self.skipTest("Install httpx for API tests")
+        rows = [
+            Session("codex", str(i), f"Item {i:03}", "", updated_at=i, storage_size=i) for i in range(60)
+        ]
+        rows[1].agent = "qwen"
+        folders = [
+            Candidate(
+                rows[i].uid, str(self.root / f"{i}-{n}"), "created", exists=True, is_dir=True, size=size
+            )
+            for i, n, size in [(0, 0, 100), (1, 0, 5), (1, 1, 3)]
+        ]
+        self.db.replace_scan_data(self.sid, rows, folders)
+        with TestClient(
+            create_app(self.db, [self.adapter], "token"), base_url="http://127.0.0.1"
+        ) as client:
+            client.headers["x-cleaner-token"] = "token"
+            for sort, desc, expected in (
+                ("title", False, 0),
+                ("agent", True, 1),
+                ("size", True, 59),
+                ("temporary_count", True, 1),
+                ("temporary_bytes", True, 0),
+                ("updated", False, 0),
+            ):
+                page = client.get("/api/sessions", params=dict(sort=sort, desc=desc, limit=1)).json()
+                self.assertEqual(page["sessions"][0]["id"], rows[expected].uid, sort)
+                self.assertEqual(page["total"], 60)
+            latest = self.db.create_scan()
+            self.db.finish_scan(latest, "completed", {})
+            for operation in ("options", "preview"):
+                response = client.post(
+                    "/api/deletions/" + operation,
+                    json={"scan_id": self.sid, "session_ids": [rows[0].uid]},
+                )
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["detail"]["code"], "scan_changed")
+                self.assertIn("Список обновился", response.json()["detail"]["message"])
 
     def test_selectable_sessions_across_pages(self):
         try:

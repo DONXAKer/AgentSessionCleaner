@@ -64,7 +64,7 @@
             <option value="inactive">Завершённые</option>
             <option value="archived">Архивные</option>
           </select>
-          <select id="sort" aria-label="Сортировка"><option value="updated">Сначала новые</option><option value="old">Сначала старые</option><option value="size">Сначала крупные</option></select>
+          <select id="sort" aria-label="Сортировка"></select>
           <input id="older" type="number" min="0" placeholder="Старше, дней" aria-label="Старше, дней">
           <input id="minimum" type="number" min="0" placeholder="Размер от, МБ" aria-label="Размер от, МБ">
         </div>
@@ -75,7 +75,17 @@
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th class="check-cell"><input type="checkbox" id="all" disabled aria-label="Выбрать страницу" title="Только эта страница"></th><th>Сессия</th><th>Агент</th><th>Обновлена</th><th>Журнал</th><th>Временные</th><th>В проекте</th><th>Вне проекта</th><th></th></tr></thead>
+            <thead id="session-columns"><tr>
+              <th class="check-cell"><input type="checkbox" id="all" disabled aria-label="Выбрать страницу" title="Только эта страница"></th>
+              <th><button data-sort="title">Сессия</button></th>
+              <th><button data-sort="agent">Агент</button></th>
+              <th><button data-sort="updated">Обновлена</button></th>
+              <th><button data-sort="size">Журнал</button></th>
+              <th><button data-sort="temporary_count">Временные</button><button data-sort="temporary_bytes">Объём</button></th>
+              <th><button data-sort="project_count">В проекте</button><button data-sort="project_bytes">Объём</button></th>
+              <th><button data-sort="external_count">Вне проекта</button><button data-sort="external_bytes">Объём</button></th>
+              <th></th>
+            </tr></thead>
             <tbody id="table-status" hidden><tr><td colspan="9"><div role="status" id="table-message"></div></td></tr></tbody>
             <tbody id="sessions-body"></tbody>
           </table>

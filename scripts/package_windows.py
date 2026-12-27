@@ -23,6 +23,7 @@ with ZipFile(package, "w", ZIP_DEFLATED) as archive:
     archive.writestr("requirements-windows.txt", "\r\n".join(requirements) + "\r\n")
     for name in ("Start.cmd", "Build-EXE.cmd", "README-Windows.txt"):
         script = (root / "scripts/windows" / name).read_text(encoding="utf-8")
+        script = script.replace("{{version}}", version)
         archive.writestr(name, script.replace("\n", "\r\n"))
     archive.write(root / "scripts/windows/ensure_install.py", "ensure_install.py")
     for name in ("scripts/launcher.py", "tests/frozen_cli.py", "README.md"):

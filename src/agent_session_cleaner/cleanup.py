@@ -268,6 +268,10 @@ class Policy:
         return None
 
 
+class ScanChanged(ValueError):
+    """Selection no longer belongs to the current completed scan."""
+
+
 class CleanupService:
     def __init__(self, db: Database, adapters: list[Adapter]):
         self.db = db
@@ -276,10 +280,17 @@ class CleanupService:
     def policy(self, scan_id):
         return Policy(self.db, self.adapters, scan_id)
 
-    def options(self, scan_id, session_ids, candidate_ids, temporary_only=False):
+    def require_current_scan(self, scan_id):
         scan = self.db.latest_scan()
-        if not scan or scan["id"] != scan_id or not scan["status"].startswith("completed"):
-            raise ValueError("Дождитесь завершения сканирования")
+        if scan and scan["status"] == "running":
+            raise ScanChanged("Идёт сканирование. Дождитесь окончания и выберите объекты заново.")
+        if not scan or not scan["status"].startswith("completed"):
+            raise ScanChanged("Нет готового списка. Нажмите «Сканировать» и дождитесь завершения.")
+        if scan["id"] != scan_id:
+            raise ScanChanged("Список обновился. Проверьте новые данные и повторите выбор.")
+
+    def options(self, scan_id, session_ids, candidate_ids, temporary_only=False):
+        self.require_current_scan(scan_id)
         if temporary_only and session_ids:
             raise ValueError("Выберите только временные папки")
         selected, explicit = set(session_ids), set(candidate_ids)
@@ -359,9 +370,7 @@ class CleanupService:
             raise ValueError("Для очистки временных папок нельзя выбирать сессии")
         if mode not in ("trash", "permanent"):
             raise ValueError("Неизвестный режим удаления")
-        scan = self.db.latest_scan()
-        if not scan or scan["id"] != scan_id or not scan["status"].startswith("completed"):
-            raise ValueError("Требуется последний завершённый снимок")
+        self.require_current_scan(scan_id)
         sessions = self.db.get_sessions(scan_id, session_ids)
         candidates = self.db.get_candidates(scan_id, candidate_ids)
         if len(sessions) != len(set(session_ids)) or len(candidates) != len(set(candidate_ids)):
@@ -455,7 +464,7 @@ class CleanupService:
             if reason:
                 raise ValueError(reason)
             if self.db.latest_scan()["id"] != preview["scan_id"]:
-                raise ValueError("Снимок устарел")
+                raise ValueError("Список обновился. Выберите объекты заново.")
 
         def primary(item):
             return (

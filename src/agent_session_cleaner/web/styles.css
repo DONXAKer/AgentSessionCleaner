@@ -76,6 +76,12 @@ input:focus, select:focus { border-color: #75a98e; box-shadow: 0 0 0 3px var(--g
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; font-weight: 650; }
 th, td { padding: 13px 14px; border-bottom: 1px solid #edf0ee; vertical-align: middle; }
+#session-columns button { display: block; padding: 3px 0; border: 0; background: none; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; white-space: nowrap; }
+#session-columns button::after { content: " ↕"; opacity: .6; }
+#session-columns button:hover, #session-columns [data-direction] { color: var(--green-dark); }
+#session-columns [data-direction="desc"]::after { content: " ↓"; opacity: 1; }
+#session-columns [data-direction="asc"]::after { content: " ↑"; opacity: 1; }
+#session-columns button + button { font-size: 11px; text-transform: none; letter-spacing: normal; }
 tbody tr[data-session] { cursor: pointer; scroll-margin-top: 90px; }
 tbody tr { transition: background .12s; }
 tbody tr:hover { background: #f8faf8; }

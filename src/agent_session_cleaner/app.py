@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .adapters import NAMES
 from .adapters.base import Adapter
-from .cleanup import CleanupService
+from .cleanup import CleanupService, ScanChanged
 from .db import Database
 from .library import Library
 from .locks import Busy
@@ -118,7 +118,18 @@ def create_app(db: Database, adapters: list[Adapter], token: str) -> FastAPI:
         project: str | None = None,
         status: Literal["active", "inactive", "archived"] | None = None,
         q: str | None = None,
-        sort: Literal["size", "updated"] = "updated",
+        sort: Literal[
+            "size",
+            "updated",
+            "title",
+            "agent",
+            "temporary_count",
+            "temporary_bytes",
+            "project_count",
+            "project_bytes",
+            "external_count",
+            "external_bytes",
+        ] = "updated",
         desc: bool = True,
         older: int = 0,
         minimum: int = 0,
@@ -142,23 +153,31 @@ def create_app(db: Database, adapters: list[Adapter], token: str) -> FastAPI:
                 all_rows.extend(
                     dict(r, analysis="cached") for r in db.list_sessions(fallback) if r["id"] not in seen
                 )
+        category, _, metric = sort.partition("_")
         sessions = select_sessions(
             db, scan["id"], agent, project, status, q, older, minimum, sort, desc, rows=all_rows
         )
         total = len(sessions)
-        page = sessions[max(0, offset) :][:limit]
+        start = max(0, offset)
+        targets = sessions if metric else sessions[start:][:limit]
         if complete or fallback:
-            by_session = {r["id"]: [] for r in page if "folder_summary" not in r}
+            by_session = {r["id"]: [] for r in targets if "folder_summary" not in r}
             if by_session:
                 for folder in db.folder_rows(fallback or scan["id"]):
                     if folder["session_id"] in by_session:
                         by_session[folder["session_id"]].append(folder)
                 projects = project_paths(all_rows)
                 temps = temp_roots()
-                for r in page:
+                for r in targets:
                     if r["id"] in by_session:
                         r.setdefault("analysis", "ready")
                         r["folder_summary"] = folder_summary(by_session[r["id"]], projects, temps)
+        if metric:
+            ready = [s for s in sessions if s.get("folder_summary") is not None]
+            pending = [s for s in sessions if s.get("folder_summary") is None]
+            ready.sort(key=lambda s: s["folder_summary"][category][metric], reverse=desc)
+            sessions = ready + pending
+        page = sessions[start:][:limit]
         cfg = db.settings()
         writable = {a.name for a in adapters if not a.read_only}
         for row in all_rows:
@@ -298,6 +317,8 @@ def create_app(db: Database, adapters: list[Adapter], token: str) -> FastAPI:
             return service.cleanup.options(
                 request.scan_id, request.session_ids, request.candidate_ids, request.temporary_only
             )
+        except ScanChanged as exc:
+            raise HTTPException(409, detail={"code": "scan_changed", "message": str(exc)}) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -313,6 +334,8 @@ def create_app(db: Database, adapters: list[Adapter], token: str) -> FastAPI:
                 confirmed_external_ids=set(request.confirmed_external_ids),
             )
             return {"token": token, **result}
+        except ScanChanged as exc:
+            raise HTTPException(409, detail={"code": "scan_changed", "message": str(exc)}) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -336,6 +359,8 @@ def create_app(db: Database, adapters: list[Adapter], token: str) -> FastAPI:
     @app.get("/")
     def index():
         html = (web_root / "index.html").read_text(encoding="utf-8")
-        return HTMLResponse(html.replace("{{version}}", __version__), headers={"Cache-Control": "no-store"})
+        return HTMLResponse(
+            html.replace("{{version}}", __version__), headers={"Cache-Control": "no-store"}
+        )
 
     return app

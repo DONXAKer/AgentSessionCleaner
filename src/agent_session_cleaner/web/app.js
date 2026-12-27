@@ -13,6 +13,8 @@
     scanning: false,
     canDelete: false,
     priority: "",
+    sortKey: "updated",
+    descending: true,
     agents: [],
     selectedSessions: new Set(),
     selectedCandidates: new Set(),
@@ -50,6 +52,16 @@
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       const detail = typeof body.detail === "string" ? body.detail : body.detail?.message || `Ошибка HTTP ${response.status}`;
+      if (body.detail?.code === "scan_changed") {
+        $("options-dialog").close();
+        closePreview();
+        closeDrawer();
+        $("clear-selection").click();
+        state.canDelete = false;
+        state.offset = 0;
+        toast(detail);
+        await loadSessions(null);
+      }
       throw new Error(detail);
     }
     return body;
@@ -194,7 +206,7 @@
     }, 650);
   }
 
-  async function loadSessions(scanId = state.scan?.id, background = false) {
+  async function loadSessions(scanId = null, background = false) {
     const request = ++state.request;
     if (independentTab()) {
       try {
@@ -214,7 +226,7 @@
     try {
       const params = new URLSearchParams({limit: 50, offset: state.offset, q: $("search").value,
         older: Number($("older").value), minimum: Math.floor(Number($("minimum").value)*1048576),
-        sort: $("sort").value === "size" ? "size" : "updated", desc: $("sort").value !== "old"});
+        sort: state.sortKey, desc: state.descending});
       if (scanId) params.set("scan_id", scanId);
       for (const key of ["agent","project","status"]) {
         const value = $(key+"-filter").value;
@@ -222,6 +234,11 @@
       }
       const data = await api("/api/sessions?" + params);
       if (request !== state.request) return;
+      if (state.scan && state.scan.id !== data.scan.id) {
+        $("clear-selection").click();
+        closeDrawer();
+        state.priority = "";
+      }
       const running = data.scan.status === "running";
       if (!running || !background || state.scan?.id !== data.scan.id) state.scan = data.scan;
       const failed = !running && !data.scan.status.startsWith("completed");
@@ -256,7 +273,7 @@
           return;
         }
         prioritizeVisible();
-      } else if (!failed) setScanState(`Снимок: ${formatDate(data.scan.finished_at)}`);
+      } else if (!failed) setScanState(`Обновлено ${formatDate(data.scan.finished_at)}`);
       state.loadedBytes = data.loaded_bytes;
       if (state.detailsSessionId && !running && (background || state.detailPending)) {
         openDetails(state.detailsSessionId, state.detailKind, true);
@@ -543,7 +560,47 @@
     else refresh();
   }
   ["agent-filter","project-filter","status-filter","older","minimum"].forEach(id => $(id).addEventListener("change", filterChanged));
-  $("sort").addEventListener("change", refresh);
+  const sortButtons = Array.from($("session-columns").querySelectorAll("[data-sort]"));
+  function sortValue(key, desc) {
+    if (key === "updated" && !desc) return "old";
+    return desc ? key : key + "-asc";
+  }
+  function updateSort(key, desc) {
+    state.sortKey = key;
+    state.descending = desc;
+    $("sort").value = sortValue(key, desc);
+    for (const button of sortButtons) {
+      button.closest("th").removeAttribute("aria-sort");
+      delete button.dataset.direction;
+    }
+    const selected = sortButtons.find(button => button.dataset.sort === key);
+    selected.dataset.direction = desc ? "desc" : "asc";
+    selected.closest("th").setAttribute("aria-sort", desc ? "descending" : "ascending");
+
+  }
+  for (const button of sortButtons) {
+    const key = button.dataset.sort;
+    const column = button.closest("th").querySelector("button").textContent;
+    const metric = key.endsWith("_bytes") ? " · объём" : key.endsWith("_count") ? " · количество" : "";
+    button.title = column + metric;
+    button.setAttribute("aria-label", "Сортировать: " + button.title);
+    for (const desc of [true, false]) {
+      const label = key === "updated" ? (desc ? "Сначала новые" : "Сначала старые")
+        : button.title + (desc ? " ↓" : " ↑");
+      $("sort").add(new Option(label, sortValue(key, desc)));
+    }
+    button.onclick = () => {
+      const desc = key === state.sortKey ? !state.descending : !["title", "agent"].includes(key);
+      updateSort(key, desc);
+      refresh();
+    };
+  }
+  updateSort("updated", true);
+  $("sort").onchange = () => {
+    const value = $("sort").value;
+    updateSort(value === "old" ? "updated" : value.replace(/-asc$/, ""), value !== "old" && !value.endsWith("-asc"));
+    refresh();
+  };
   $("path-filter").addEventListener("change", () => {
     $("clear-selection").click();
     if (state.detailsSessionId) openDetails(state.detailsSessionId);

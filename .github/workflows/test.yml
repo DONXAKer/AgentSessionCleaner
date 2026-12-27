@@ -39,16 +39,23 @@ jobs:
       - run: |
           Expand-Archive -Path dist/*-Windows.zip -DestinationPath "Windows package"
           Set-Location "Windows package"
+          $version = ((Get-ChildItem agent_session_cleaner-*.whl).Name -split '-')[1]
+          $runtime = ".asc-envs/$version"
           python -m venv .venv
-          .\Start.cmd install-only
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $asset = ".venv/Lib/site-packages/agent_session_cleaner/web/app.js"
+          $locked = [IO.File]::Open((Join-Path $PWD ".venv/Scripts/asc.exe"), "CreateNew", "Write", "None")
+          try {
+            .\Start.cmd install-only
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            $locked.Dispose()
+          }
+          $asset = "$runtime/Lib/site-packages/agent_session_cleaner/web/app.js"
           $expected = (Get-FileHash $asset).Hash
           Set-Content $asset "stale"
           .\Build-EXE.cmd
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ((Get-FileHash $asset).Hash -ne $expected) { throw "Stale application files" }
-          $installed = .\.venv\Scripts\asc.exe --version
+          $installed = & "$runtime/Scripts/asc.exe" --version
           $frozen = .\dist\asc.exe --version
           if (!$installed -or $installed -ne $frozen) { throw "Unexpected EXE version" }
       - uses: actions/upload-artifact@v4

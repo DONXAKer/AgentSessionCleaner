@@ -54,4 +54,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"Installation failed (pip exit code {exc.returncode}). See the error above.")
+    except OSError as exc:
+        sys.exit(f"Cannot access installation files: {exc}")

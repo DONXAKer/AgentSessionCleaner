@@ -37,11 +37,13 @@ def select_sessions(
         if (older and (not updated or updated >= cutoff)) or s["storage_size"] < minimum:
             continue
         result.append(s)
-    return sorted(
-        result,
-        key=lambda s: s["storage_size"] if sort == "size" else s["updated_at"] or s["created_at"] or 0,
-        reverse=desc,
-    )
+    if sort == "size":
+        ready = [r for r in result if r.get("analysis") != "pending"]
+        pending = [r for r in result if r.get("analysis") == "pending"]
+        return sorted(ready, key=lambda s: s["storage_size"], reverse=desc) + pending
+    if sort in ("title", "agent"):
+        return sorted(result, key=lambda s: s[sort].casefold(), reverse=desc)
+    return sorted(result, key=lambda s: s["updated_at"] or s["created_at"] or 0, reverse=desc)
 
 
 def project_paths(rows):

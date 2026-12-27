@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-session-cleaner"
-version = "0.1.1"
+version = "0.1.3"
 description = "Local cleanup UI for AI CLI sessions and directories they create"
 requires-python = ">=3.11"
 dependencies = [
