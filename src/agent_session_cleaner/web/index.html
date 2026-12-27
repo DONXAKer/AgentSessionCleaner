@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Session Cleaner</title>
+  <link rel="stylesheet" href="/static/styles.css?v={{version}}">
+  <link rel="stylesheet" href="/static/library.css?v={{version}}">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">A</span><span>Agent Session<br>Cleaner</span></div>
+      <div class="sidebar-caption">Локальная очистка</div>
+      <nav id="nav" aria-label="Разделы">
+        <button data-tab="sessions" aria-current="page">Сессии</button>
+        <button data-tab="overview">Обзор</button>
+        <button data-tab="folders">Папки</button>
+        <button data-tab="library">Навыки и агенты</button>
+        <button data-tab="history">История</button>
+        <button data-tab="settings">Настройки</button>
+      </nav>
+      <div class="safety-note"><span class="status-dot"></span>По умолчанию в корзину</div>
+      <div id="scan-state" class="scan-state">Проверка хранилищ…</div>
+    </aside>
+
+    <main class="main-content">
+      <header class="page-header">
+        <div>
+          <p class="eyebrow">AI CLI · локальные данные · {{version}}</p>
+          <h1>Сессии</h1>
+          <p class="subtitle">Выберите сессии, затем проверьте состав очистки. Журналы по умолчанию сохраняются.</p>
+        </div>
+        <button id="scan-button" class="button primary">Сканировать</button>
+      </header>
+
+      <section id="scan-progress" aria-label="Ход сканирования" hidden>
+        <div class="scan-summary" role="status" aria-atomic="true">
+          <span class="pending-cell" id="scan-spinner" aria-hidden="true"></span>
+          <strong id="scan-count"></strong>
+          <span id="scan-stage"></span>
+        </div>
+        <div id="scan-bar"></div>
+      </section>
+      <div id="scan-agents" class="scan-agents" hidden></div>
+      <section id="agent-cards" class="agent-cards" aria-label="Агенты"></section>
+
+      <section id="extra" class="workspace" hidden></section>
+      <section id="sessions" class="workspace">
+        <div class="toolbar">
+          <label class="search-field"><span>⌕</span><input id="search" type="search" placeholder="Название, проект или ID"></label>
+          <select id="agent-filter" aria-label="Агент"><option value="">Все агенты</option></select>
+          <select id="project-filter" aria-label="Проект"><option value="">Все проекты</option></select>
+          <select id="path-filter" aria-label="Фильтр папок">
+            <option value="">Все пути</option>
+            <option value="temporary">Только временные</option>
+            <option value="not-temporary">Скрыть временные</option>
+            <option value="project">Только папки проекта</option>
+            <option value="external">Вне проекта и TEMP</option>
+          </select>
+          <select id="status-filter" aria-label="Состояние">
+            <option value="">Любое состояние</option>
+            <option value="active">Активные</option>
+            <option value="inactive">Завершённые</option>
+            <option value="archived">Архивные</option>
+          </select>
+          <select id="sort" aria-label="Сортировка"><option value="updated">Сначала новые</option><option value="old">Сначала старые</option><option value="size">Сначала крупные</option></select>
+          <input id="older" type="number" min="0" placeholder="Старше, дней" aria-label="Старше, дней">
+          <input id="minimum" type="number" min="0" placeholder="Размер от, МБ" aria-label="Размер от, МБ">
+        </div>
+        <div class="table-meta" id="table-meta" hidden>
+          <span id="session-count"></span><span id="candidate-total"></span>
+          <button type="button" class="text-action" id="open-temp">Временные папки</button>
+          <button type="button" class="text-action" id="select-filtered" hidden></button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th class="check-cell"><input type="checkbox" id="all" disabled aria-label="Выбрать страницу" title="Только эта страница"></th><th>Сессия</th><th>Агент</th><th>Обновлена</th><th>Журнал</th><th>Временные</th><th>В проекте</th><th>Вне проекта</th><th></th></tr></thead>
+            <tbody id="table-status" hidden><tr><td colspan="9"><div role="status" id="table-message"></div></td></tr></tbody>
+            <tbody id="sessions-body"></tbody>
+          </table>
+          <div id="empty-state" class="empty-state" hidden>Нет сессий по выбранным фильтрам.</div>
+        </div>
+      </section>
+      <div id="pager" hidden><button class="button ghost" id="prev">Назад</button><span id="page"></span><button class="button ghost" id="next">Далее</button></div>
+    </main>
+  </div>
+
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="details-drawer" class="details-drawer" hidden aria-label="Детали сессии">
+    <div class="drawer-header"><div><p class="eyebrow">Детали сессии</p><h2 id="drawer-title"></h2></div><button id="close-drawer" class="icon-button" aria-label="Закрыть">×</button></div>
+    <div id="drawer-content" class="drawer-content"></div>
+  </aside>
+
+  <div id="selection-bar" class="selection-bar" hidden>
+    <div><strong id="selection-count"></strong><span id="selection-breakdown"></span></div>
+    <div class="selection-actions"><button id="clear-selection" class="button ghost">Снять выбор</button><button id="preview-button" class="button primary">В корзину…</button><button id="permanent" class="button danger">Удалить навсегда…</button></div>
+  </div>
+
+  <dialog id="options-dialog" aria-labelledby="options-title">
+    <div class="modal-header"><h2 id="options-title">Что очистить</h2><button class="icon-button" id="cancel-options" aria-label="Закрыть выбор">×</button></div>
+    <div id="options-content"></div>
+    <div class="confirm-area"><span id="options-total" role="status"></span><button class="button primary" id="review-options" disabled>Предпросмотр</button></div>
+  </dialog>
+  <div id="preview-modal" class="modal-backdrop" hidden>
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="preview-title">
+      <div class="modal-header"><div><p class="eyebrow">Перенос в корзину</p><h2 id="preview-title">Проверьте операцию</h2></div><button id="close-preview" class="icon-button" aria-label="Закрыть">×</button></div>
+      <div id="preview-content" class="modal-content"></div>
+      <div id="confirm-area" class="confirm-area" hidden>
+        <label id="permanent-label" hidden>Без возможности восстановления. Введите <b>УДАЛИТЬ</b> <input id="word" autocomplete="off"></label>
+        <label id="trash-label" class="confirm-check"><input id="confirm-delete" type="checkbox"><span>Я проверил пути и хочу перенести доступные элементы в корзину</span></label>
+        <button id="execute-button" class="button danger" disabled>Перенести в корзину</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <dialog id="library-dialog" aria-labelledby="library-title"></dialog>
+  <script src="/static/library.js?v={{version}}"></script>
+  <script src="/static/options.js?v={{version}}"></script>
+  <script src="/static/app.js?v={{version}}"></script>
+</body>
+</html>

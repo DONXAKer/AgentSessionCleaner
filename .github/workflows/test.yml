@@ -1,0 +1,63 @@
+name: Tests
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+        python: ['3.11', '3.13']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install . httpx psutil platformdirs
+      - run: python -m unittest discover -s tests -v
+      - run: asc --help
+      - run: node --check src/agent_session_cleaner/web/app.js
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install . httpx playwright psutil
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/browser.py
+  windows-build:
+    needs: [test, browser]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip wheel --no-deps --wheel-dir dist .
+      - run: python scripts/package_windows.py
+      - run: |
+          Expand-Archive -Path dist/*-Windows.zip -DestinationPath "Windows package"
+          Set-Location "Windows package"
+          python -m venv .venv
+          .\Start.cmd install-only
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $asset = ".venv/Lib/site-packages/agent_session_cleaner/web/app.js"
+          $expected = (Get-FileHash $asset).Hash
+          Set-Content $asset "stale"
+          .\Build-EXE.cmd
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $asset).Hash -ne $expected) { throw "Stale application files" }
+          $installed = .\.venv\Scripts\asc.exe --version
+          $frozen = .\dist\asc.exe --version
+          if (!$installed -or $installed -ne $frozen) { throw "Unexpected EXE version" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asc-windows
+          path: Windows package/dist/asc.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asc-windows-setup
+          path: dist/*-Windows.zip
+          if-no-files-found: error

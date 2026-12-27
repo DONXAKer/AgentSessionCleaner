@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-session-cleaner"
+version = "0.1.1"
+description = "Local cleanup UI for AI CLI sessions and directories they create"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "send2trash>=1.8,<2",
+  "uvicorn>=0.30,<1",
+]
+
+[project.scripts]
+asc = "agent_session_cleaner.cli:main"
+agent-session-cleaner = "agent_session_cleaner.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+agent_session_cleaner = ["web/*"]
