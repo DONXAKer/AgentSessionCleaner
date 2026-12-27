@@ -366,6 +366,11 @@ def audit(rows, adapters, minimum):
 
 
 def main(argv=None):
+    # Windows pipes can default to an ANSI code page without Cyrillic.
+    # Configure redirected streams before argparse prints help or errors.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     a = arguments(argv)
     try:
         db = Database(Path(a.db or database_path()).expanduser().resolve())

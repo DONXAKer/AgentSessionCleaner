@@ -1,6 +1,8 @@
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +20,15 @@ from agent_session_cleaner.db import Database
 from agent_session_cleaner.evidence import _shell_segments, build_candidates
 from agent_session_cleaner.models import Candidate, Session
 from agent_session_cleaner.scanner import Scanner
+
+
+class CliOutput(unittest.TestCase):
+    def test_redirected_help_is_utf8(self):
+        help_text = subprocess.check_output(
+            [sys.executable, "-m", "agent_session_cleaner.cli", "--help"],
+            env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+        )
+        self.assertIn("Локальная очистка", help_text.decode("utf-8"))
 
 
 class Cleaner(unittest.TestCase):
