@@ -7,6 +7,8 @@ import json
 import os
 import re
 import tomllib
+import tempfile
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -133,6 +135,7 @@ class Definition:
             version=_field(meta, "version"),
             model=model,
             inherited=inherited,
+            digest=hashlib.sha256(text.strip().encode()).hexdigest() if text.strip() else "",
             effort=_field(meta, "model_reasoning_effort"),
             protected=self.protected,
         )
@@ -213,6 +216,81 @@ class Library:
     def detail(self, key):
         entry = self.find(key)
         return entry.describe(_default_model(entry.root) if entry.kind == "agent" else "", True)
+
+    def edit(self, key, revision, text):
+        entry = self.find(key)
+        file = entry.path / "SKILL.md" if entry.kind == "skill" else entry.path
+        if entry.protected or unsafe_path(file) or not text.strip():
+            raise ValueError("Недопустимое изменение инструкции")
+        raw = _read(file)
+        if file.suffix.lower() == ".toml":
+            meta = tomllib.loads(raw)
+            field = next(
+                (k for k in ("developer_instructions", "instructions", "prompt") if _field(meta, k)),
+                None,
+            )
+            if not field or not isinstance(meta[field], str):
+                raise ValueError("Не найдено текстовое поле инструкции")
+            start = re.search(r"(?m)^[ \t]*" + field + r"[ \t]*=", raw)
+            if not start:
+                raise ValueError("Неподдерживаемая запись TOML")
+            meta[field] = text
+            value_start = start.end()
+            literal = raw[value_start:].lstrip(" \t")
+            quote = literal[0]
+            delimiter = quote * 3 if literal.startswith(quote * 3) else quote
+            cursor = len(raw) - len(literal) + len(delimiter)
+            while cursor < len(raw):
+                if quote == '"' and raw[cursor] == "\\":
+                    cursor += 2
+                elif raw.startswith(delimiter, cursor):
+                    cursor += len(delimiter)
+                    if len(delimiter) == 3:
+                        while cursor < len(raw) and raw[cursor] == quote:
+                            cursor += 1
+                    break
+                else:
+                    cursor += 1
+            updated = raw[:value_start] + " " + json.dumps(text, ensure_ascii=False) + raw[cursor:]
+            if tomllib.loads(updated) != meta:
+                raise ValueError("Не удалось сохранить остальные поля TOML")
+        else:
+            header = re.match(r"\A[^\S\n]*---[^\S\n]*\n.*?^---[^\S\n]*(?:\n|\Z)", raw, re.M | re.S)
+            if raw.lstrip().startswith("---") and not header:
+                raise ValueError("Не удалось прочитать заголовок Markdown")
+            updated = (header.group().rstrip() + "\n\n" if header else "") + text.rstrip() + "\n"
+            if _markdown(updated)[0] != _markdown(raw)[0]:
+                raise ValueError("Редактируйте только текст инструкции")
+        if len(updated.encode()) > MAX_TEXT:
+            raise ValueError("Размер определения превышает 2 МБ")
+
+        def verify():
+            if (
+                unsafe_path(file)
+                or snapshot(entry.path)["fingerprint"] != revision
+                or _read(file) != raw
+            ):
+                raise ValueError("Файл изменился. Откройте карточку заново.")
+
+        verify()
+        directory = entry.root / ".asc-backups"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if unsafe_path(directory):
+            raise ValueError("Небезопасный каталог резервных копий")
+        backup = directory / (uuid.uuid4().hex + "-" + file.name + ".bak")
+        with backup.open("xb") as stream:
+            stream.write(file.read_bytes())
+        with tempfile.NamedTemporaryFile(
+            dir=file.parent.parent if entry.kind == "skill" else file.parent, delete=False
+        ) as stream:
+            temp = Path(stream.name)
+        try:
+            temp.write_bytes(updated.encode())
+            verify()
+            os.replace(temp, file)
+        finally:
+            temp.unlink(missing_ok=True)
+        return {"backup": str(backup)}
 
     def change(self, key, action, revision):
         entry = self.find(key)

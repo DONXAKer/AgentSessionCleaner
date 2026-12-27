@@ -19,6 +19,8 @@ from .app import create_app
 from .cleanup import CleanupService
 from .db import Database
 from .library import Library
+from .locks import Busy, file_lock
+from .desktop import tray
 from .reports import export_zip, folders, select_sessions, stats
 from .scanner import Scanner
 from .system import database_path, process_session_ids, temp_roots
@@ -32,6 +34,16 @@ def _agent_root(value):
 
 
 def serve(args, db, adapters):
+    try:
+        with file_lock(db.path.with_name(db.path.name + ".ui.lock"), wait=False):
+            return serve_local(args, db, adapters)
+    except Busy as exc:
+        raise RuntimeError(
+            "Интерфейс уже запущен. Откройте его из трея или закройте предыдущую копию."
+        ) from exc
+
+
+def serve_local(args, db, adapters):
     token = secrets.token_urlsafe(32)
     app = create_app(db, adapters, token)
     with socket.socket() as sock:
@@ -40,7 +52,11 @@ def serve(args, db, adapters):
         print(f"Agent Session Cleaner: {url}", flush=True)
         if not args.no_browser:
             threading.Timer(0.8, lambda: webbrowser.open(url)).start()
-        uvicorn.Server(uvicorn.Config(app, log_level="info", access_log=False)).run(sockets=[sock])
+        server = uvicorn.Server(
+            uvicorn.Config(app, log_level="info", access_log=False, timeout_graceful_shutdown=3)
+        )
+        with tray(db, server, url, not args.no_browser):
+            server.run(sockets=[sock])
 
 
 def arguments(argv):

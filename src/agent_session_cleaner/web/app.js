@@ -105,6 +105,7 @@
   function progressHeader(count, label = "", spinning = true) {
     $("scan-progress").hidden = false;
     $("scan-spinner").hidden = !spinning;
+    $("eta").parentElement.hidden=!spinning || !state.scanning;
     if ($("scan-count").textContent !== count) $("scan-count").textContent = count;
     if ($("scan-stage").textContent !== label) $("scan-stage").textContent = label;
     if (!spinning) $("scan-bar").replaceChildren();
@@ -132,6 +133,7 @@
     $("agent-cards").innerHTML = "";
     const rows = entries.filter(([name, a]) => a.found || a.error || name === current);
     progressHeader(count, label);
+    workspace.progress(progress);
     $("scan-bar").innerHTML = analyzing && found
       ? `<progress aria-label="Обработано сессий" max="${found}" value="${done}"></progress>` : "";
     $("scan-agents").innerHTML = rows.map(([name, a]) => `
@@ -143,7 +145,7 @@
     if (state.tab !== "sessions" && !independentTab()) $("extra").textContent = "Обновляем данные…";
   }
 
-  async function startScan() {
+  async function startScan(provider = "") {
     if (state.scanning) return;
     clearTimeout(state.polling);
     clearTimeout(timer);
@@ -154,7 +156,7 @@
     state.priority = "";
     scanning(null);
     try {
-      const scan = await api("/api/scans", {method: "POST", body: "{}"});
+      const scan = await api("/api/scans"+(typeof provider==="string" && provider ? "?provider="+encodeURIComponent(provider):""), {method: "POST", body: "{}"});
       state.scan = scan;
       if (scan.status !== "running") {
         state.scanning = false;
@@ -162,7 +164,7 @@
         return await loadSessions(scan.id, true);
       }
       scanning(scan.progress);
-      pollScan(scan.id);
+      watch(scan.id);
       if (state.tab === "sessions") {
         state.refreshing = true;
         try { await loadSessions(scan.id, true); }
@@ -173,23 +175,66 @@
     }
   }
 
+  let stream;
+  async function watch(scanId) {
+    if (stream?.id === scanId) return;
+    stream?.controller.abort();
+    const controller = new AbortController();
+    stream = {id:scanId,controller};
+    let timeout;
+    const reset = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(()=>controller.abort(),5000);
+    };
+    reset();
+    try {
+      const response = await fetch("/api/scans/"+encodeURIComponent(scanId)+"/events",{
+        headers:{"X-Cleaner-Token":token},signal:controller.signal
+      });
+      if (!response.ok || !response.body) return;
+      const reader=response.body.getReader(), decoder=new TextDecoder();
+      let buffer="";
+      while (state.scanning && state.scan?.id===scanId) {
+        const {done,value}=await reader.read();
+        if (done) break;
+        reset();
+        buffer+=decoder.decode(value,{stream:true});
+        const messages=buffer.split("\n\n");
+        buffer=messages.pop();
+        for (const message of messages) {
+          if(message.startsWith("data: "))await receive(scanId,JSON.parse(message.slice(6)));
+        }
+      }
+    } catch { /* The authenticated polling fallback also handles old servers. */ }
+    finally {
+      clearTimeout(timeout);
+      controller.abort();
+      if(stream?.controller===controller && state.scanning && state.scan?.id===scanId)pollScan(scanId);
+    }
+  }
   function pollScan(scanId) {
     clearTimeout(state.polling);
     state.polling = setTimeout(async () => {
       try {
-        const scan = await api(`/api/scans/${encodeURIComponent(scanId)}`);
+        await receive(scanId,await api("/api/scans/"+encodeURIComponent(scanId)));
+        if (state.scanning && state.scan?.id===scanId) pollScan(scanId);
+      } catch (error) {
+        scanError("Не удалось проверить сканирование. " + error.message);
+      }
+    },650);
+  }
+  async function receive(scanId,scan) {
         if (state.scan?.id !== scanId || !state.scanning) return;
         state.scan = scan;
         if (scan.status === "running") {
           scanning(scan.progress);
-          pollScan(scanId);
+
           if (state.detailsSessionId && state.detailPending && !state.detailLoading) {
             openDetails(state.detailsSessionId, state.detailKind, true);
           }
           if (state.tab === "sessions" && !state.refreshing) {
             state.refreshing = true;
-            try { await loadSessions(scanId, true); }
-            finally { state.refreshing = false; }
+            loadSessions(scanId, true).finally(()=>{state.refreshing=false;});
           }
           return;
         }
@@ -200,10 +245,6 @@
         }
         progressHeader("Обновляем список сессий…");
         await loadSessions(scan.id, true);
-      } catch (error) {
-        scanError("Не удалось проверить сканирование. " + error.message);
-      }
-    }, 650);
   }
 
   async function loadSessions(scanId = null, background = false) {
@@ -224,9 +265,10 @@
       progressHeader("Загружаем список сессий…");
     }
     try {
-      const params = new URLSearchParams({limit: 50, offset: state.offset, q: $("search").value,
+      const params = new URLSearchParams({limit: workspace.limit(), offset: state.offset, q: $("search").value,
         older: Number($("older").value), minimum: Math.floor(Number($("minimum").value)*1048576),
         sort: state.sortKey, desc: state.descending});
+      workspace.params(params);
       if (scanId) params.set("scan_id", scanId);
       for (const key of ["agent","project","status"]) {
         const value = $(key+"-filter").value;
@@ -257,7 +299,7 @@
         for (const id of state.selectedSessions) if (!allowed.has(id)) state.selectedSessions.delete(id);
       }
       if (state.offset && state.offset >= data.total) {
-        state.offset = Math.max(0, Math.floor((data.total - 1) / 50) * 50);
+        state.offset = Math.max(0, Math.floor((data.total - 1) / workspace.limit()) * workspace.limit());
         return loadSessions(scanId, background);
       }
       state.projects = data.projects;
@@ -267,7 +309,7 @@
       state.agents = data.agents;
       if (running) {
         scanning();
-        if (!background) pollScan(data.scan.id);
+        if (!background) watch(data.scan.id);
         if (state.tab !== "sessions" || !state.sessions.length) {
           updateSelection();
           return;
@@ -275,6 +317,7 @@
         prioritizeVisible();
       } else if (!failed) setScanState(`Обновлено ${formatDate(data.scan.finished_at)}`);
       state.loadedBytes = data.loaded_bytes;
+      workspace.summary(data);
       if (state.detailsSessionId && !running && (background || state.detailPending)) {
         openDetails(state.detailsSessionId, state.detailKind, true);
       }
@@ -306,6 +349,7 @@
     if (state.tab === "folders") {
       return !state.temp || state.tempIds.has(candidate.id);
     }
+    if(state.tab!=="sessions")return true;
     const mode = $("path-filter").value;
     const temporary = candidate.kind === "temporary";
     if (mode === "temporary") return candidate.temporary_selectable ?? candidate.kind === "temporary";
@@ -328,6 +372,7 @@
     $("candidate-total").textContent = `Размер журналов · ${formatBytes(state.loadedBytes)}${state.scanning ? " подсчитано" : ""}`;
     $("open-temp").disabled = !state.canDelete;
     const body = $("sessions-body");
+    body.querySelectorAll(".group-row").forEach(row=>row.remove());
     const existing = new Map(Array.from(body.rows, row => [row.dataset.session, row]));
     sessions.forEach((session, index) => {
       const row = existing.get(session.id) || document.createElement("tr");
@@ -350,6 +395,7 @@
       if (body.rows[index] !== row) body.insertBefore(row, body.rows[index] || null);
     });
     existing.forEach(row => row.remove());
+    workspace.rows();
     updateSelection();
   }
 
@@ -433,6 +479,7 @@
           </details>
         </article>`).join("") : `<div class="empty-state">${data.candidates.length ? "Нет папок по выбранному фильтру." : "В журнале не найдено созданных папок."}</div>`}
     `;
+    workspace.drawer(session,kind,loading);
     $("drawer-backdrop").hidden = false;
     $("details-drawer").hidden = false;
   }
@@ -446,6 +493,7 @@
   }
 
   function updateSelection() {
+    workspace.selection();
     if (state.tab === "sessions" && $("table-status").hidden) {
       const page = state.sessions.filter(s => !s.blocked);
 
@@ -465,7 +513,7 @@
       const all = [...state.tempIds].every(id => state.selectedCandidates.has(id));
       bulk.textContent = state.tempIds.size && all
         ? "Снять выбор со всех страниц"
-        : `Выбрать все временные папки на всех страницах (${state.tempIds.size})`;
+        : `Выбрать проверенные TEMP на всех страницах (${state.tempIds.size})`;
     }
     const sessions = state.selectedSessions.size;
     const candidates = state.selectedCandidates.size;
@@ -480,11 +528,11 @@
     const selection = {
       mode, scan_id: state.scan.id,
       temporary_only: state.tab === "folders" ? !!state.temp
-        : !only && !state.selectedSessions.size && $("path-filter").value === "temporary",
+        : state.tab==="sessions" && !only && !state.selectedSessions.size && $("path-filter").value === "temporary",
       session_ids: only ? [only] : [...state.selectedSessions],
       candidate_ids: only ? [] : [...state.selectedCandidates],
     };
-    window.chooseCleanup({api, esc, formatBytes, selection, preview});
+    window.chooseCleanup({api, esc, formatBytes, selection, preview, kind:state.tab==="sessions"?$("path-filter").value:""});
   }
 
   async function preview(selection) {
@@ -559,7 +607,7 @@
     if (event.target.id === "search") timer = setTimeout(refresh, 220);
     else refresh();
   }
-  ["agent-filter","project-filter","status-filter","older","minimum"].forEach(id => $(id).addEventListener("change", filterChanged));
+  ["agent-filter","project-filter","status-filter","older","minimum","path-filter","group","pagesize"].forEach(id => $(id).addEventListener("change", filterChanged));
   const sortButtons = Array.from($("session-columns").querySelectorAll("[data-sort]"));
   function sortValue(key, desc) {
     if (key === "updated" && !desc) return "old";
@@ -569,6 +617,8 @@
     state.sortKey = key;
     state.descending = desc;
     $("sort").value = sortValue(key, desc);
+    try { localStorage.setItem("asc-sort",$("sort").value); } catch {}
+    persistSort?.();
     for (const button of sortButtons) {
       button.closest("th").removeAttribute("aria-sort");
       delete button.dataset.direction;
@@ -595,6 +645,9 @@
       refresh();
     };
   }
+  let savedSort, persistSort, savedView;
+  try {savedView=JSON.parse($("table-view").textContent);} catch {}
+  try {savedSort=savedView?.sort||localStorage.getItem("asc-sort");} catch {}
   updateSort("updated", true);
   $("sort").onchange = () => {
     const value = $("sort").value;
@@ -643,13 +696,13 @@
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") { closeDrawer(); closePreview(); } });
 
   function pager(total) {
-    $("pager").hidden = total <= 50;
-    $("page").textContent = Math.floor(state.offset/50)+1 + " / " + Math.ceil(total/50);
+    $("pager").hidden = total <= workspace.limit();
+    $("page").textContent = Math.floor(state.offset/workspace.limit())+1 + " / " + Math.ceil(total/workspace.limit());
     $("prev").disabled = !state.offset;
-    $("next").disabled = state.offset+50 >= total;
+    $("next").disabled = state.offset+workspace.limit() >= total;
   }
-  $("prev").onclick = () => {state.offset = Math.max(0,state.offset-50); loadSessions();};
-  $("next").onclick = () => {state.offset += 50; loadSessions();};
+  $("prev").onclick = () => {state.offset = Math.max(0,state.offset-workspace.limit()); loadSessions();};
+  $("next").onclick = () => {state.offset += workspace.limit(); loadSessions();};
   function selectSessions(ids, checked) {
     for (const id of ids) {
       if (checked) state.selectedSessions.add(id);
@@ -685,7 +738,7 @@
     $("scan-progress").hidden = !state.scanning;
     $("scan-agents").hidden = !state.scanning || independentTab();
     const sessions = state.tab === "sessions";
-    $("agent-cards").hidden = $("sessions").hidden = document.querySelector(".subtitle").hidden = !sessions;
+    $("dashboard").hidden = $("agent-cards").hidden = $("sessions").hidden = document.querySelector(".subtitle").hidden = !sessions;
     $("extra").hidden = sessions;
     $("extra").textContent = "Загрузка…";
     refresh();
@@ -693,9 +746,10 @@
   async function extra() {
     const panel = $("extra"), request = state.request;
     pager(0);
+    if (state.tab === "recommendations") return workspace.recommendations(panel,request);
     if (state.tab === "overview") {
       const total = state.stats.reduce((n,a)=>n+a.bytes,0);
-      panel.innerHTML = `<h2>${formatBytes(total)} в файлах сессий</h2><p>Предварительно доступно для очистки · ${formatBytes(state.eligible)}. Общие базы агентов не входят в объём.</p>` +
+      panel.innerHTML = `<h2>${formatBytes(total)} в файлах сессий</h2><p>Журналы без предварительных блокировок · ${formatBytes(state.eligible)}. Общие базы агентов не входят в объём.</p>` +
         state.stats.map(a=>`<article><b>${esc(a.agent)} · ${formatBytes(a.bytes)}</b>
         <small>${a.sessions} сессий · ${a.active} активных</small>
         <progress max="${total||1}" value="${a.bytes}"></progress></article>`).join("");
@@ -707,7 +761,7 @@
       state.tempIds = new Set(data.selectable_ids);
       if (state.temp) {
         for (const id of state.selectedCandidates) {
-          if (!state.tempIds.has(id)) state.selectedCandidates.delete(id);
+          if (!data.manual_ids?.includes(id) && !state.tempIds.has(id)) state.selectedCandidates.delete(id);
         }
       }
       pager(data.total);
@@ -719,7 +773,7 @@
         ${state.temp ? `<button id="select-temp" class="button ghost" ${state.tempIds.size ? "" : "disabled"}></button>` : ""}
         </div>` +
         data.folders.map(f=>`<article><label><input type="checkbox" class="candidate-check" data-id="${esc(f.id)}"
-        ${f.blocked?"disabled":""} ${state.selectedCandidates.has(f.id)?"checked":""}> ${esc(f.path)} · ${formatBytes(f.size)} ${f.kind === "external" ? '<span class="badge">вне проекта и TEMP</span>' : ""}</label>
+        ${f.blocked?"disabled":""} ${state.selectedCandidates.has(f.id)?"checked":""}> ${esc(f.path)} · ${formatBytes(f.size)} ${f.confidence==="inferred"?"· создание не подтверждено":""} ${f.kind === "external" ? '<span class="badge">вне проекта и TEMP</span>' : ""}</label>
         ${f.blocked ? `<div class="preview-blocked">${esc(f.blocked)}</div>` : ""}
         <details><summary>Связанные сессии · ${f.sessions.length}</summary>${f.sessions.map(id=>`<button class="text-action" data-open="${esc(id)}">${esc(id)}</button>`).join("")}</details>
         <button class="text-action" data-exclude="${esc(f.path)}">Исключить</button></article>`).join("");
@@ -759,8 +813,10 @@
         ${agents.map(a=>`<label><input type="checkbox" id="enable-${a}" ${config.disabled.includes(a)?"":"checked"}> ${a}
           <input id="root-${a}" placeholder="Стандартный путь" value="${esc(config.roots[a]||"")}"></label>`).join("")}
         <button id="save" class="button primary">Сохранить</button>`;
+      workspace.settings(panel,config);
       $("save").onclick = async () => {
         config.cache_enabled = $("cache-enabled").checked;
+        config.keep_last = Number($("keep-last").value);
         config.retain = Number($("retain").value);
         config.excluded = $("excluded").value.split("\n").map(v=>v.trim()).filter(Boolean);
         config.disabled = agents.filter(a=>!$("enable-"+a).checked);
@@ -785,7 +841,7 @@
         const {config} = await api("/api/settings");
         config.excluded = [...new Set([...config.excluded,exclude])];
         await api("/api/settings",{method:"PUT",body:JSON.stringify(config)});
-        closeDrawer(); $("clear-selection").click(); refresh(); toast("Добавлено в исключения");
+        workspace.invalidate(); closeDrawer(); $("clear-selection").click(); refresh(); toast("Добавлено в исключения");
       }
       if (batch) {
         const result = await api("/api/deletions/"+batch);
@@ -794,6 +850,11 @@
       if (open && state.tab==="folders") openDetails(open);
     } catch(error) {toast(error.message);}
   });
+  if([...$("sort").options].some(o=>o.value===savedSort)){
+    updateSort(savedSort==="old"?"updated":savedSort.replace(/-asc$/,""),savedSort!=="old"&&!savedSort.endsWith("-asc"));
+  }
+  const workspace = window.createWorkspace({savedView,state,token,$,esc,api,toast,formatBytes,filterChanged,openDetails,startScan,updateSelection,refresh});
+  persistSort=workspace.save;
   if (!token) {
     setScanState("Откройте адрес с токеном из терминала");
     toast("Для доступа нужен адрес с токеном из терминала");

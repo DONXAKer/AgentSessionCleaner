@@ -192,7 +192,8 @@ input[type="checkbox"] { min-height: auto; width: 16px; height: 16px; accent-col
 .option-group summary strong { float: right; font-variant-numeric: tabular-nums; }
 .option-path { grid-template-columns: 24px minmax(0, 1fr) auto; overflow-wrap: anywhere; font-size: 13px; }
 .option-group summary + label { margin-top: 10px; }
-.pending-cell { display:inline-block; width:14px; height:14px; border:2px solid var(--line); border-top-color:var(--green); border-radius:50%; animation: spin .8s linear infinite; }
-@media (prefers-reduced-motion: reduce) { .pending-cell { animation:none; } }
+.pending-cell { display:inline-block; width:14px; height:14px; vertical-align:middle; }
+.pending-cell::before { content:""; display:block; width:100%; height:100%; box-sizing:border-box; border:2px solid var(--line); border-top-color:var(--green); border-radius:50%; animation: spin .8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .pending-cell::before { animation:none; } }
 .folder-cell { text-align:right; line-height:1.35; font-variant-numeric:tabular-nums; }
 .folder-cell small { display:block; font-weight:400; color:var(--muted); }

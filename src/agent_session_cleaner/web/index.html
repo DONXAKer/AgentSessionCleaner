@@ -1,11 +1,12 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-version="{{version}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent Session Cleaner</title>
   <link rel="stylesheet" href="/static/styles.css?v={{version}}">
   <link rel="stylesheet" href="/static/library.css?v={{version}}">
+  <link rel="stylesheet" href="/static/workspace.css?v={{version}}">
 </head>
 <body>
   <div class="app-shell">
@@ -14,6 +15,7 @@
       <div class="sidebar-caption">Локальная очистка</div>
       <nav id="nav" aria-label="Разделы">
         <button data-tab="sessions" aria-current="page">Сессии</button>
+        <button data-tab="recommendations">Рекомендации</button>
         <button data-tab="overview">Обзор</button>
         <button data-tab="folders">Папки</button>
         <button data-tab="library">Навыки и агенты</button>
@@ -40,10 +42,10 @@
           <strong id="scan-count"></strong>
           <span id="scan-stage"></span>
         </div>
-        <div id="scan-bar"></div>
+        <div class="tools"><span id="eta"></span><button class="text-action" id="pause">Пауза</button><button class="text-action" id="stop">Остановить</button></div><div id="scan-bar"></div>
       </section>
       <div id="scan-agents" class="scan-agents" hidden></div>
-      <section id="agent-cards" class="agent-cards" aria-label="Агенты"></section>
+      <div id="dashboard" class="tools" aria-live="polite"></div><section id="agent-cards" class="agent-cards" aria-label="Агенты"></section>
 
       <section id="extra" class="workspace" hidden></section>
       <section id="sessions" class="workspace">
@@ -68,6 +70,10 @@
           <input id="older" type="number" min="0" placeholder="Старше, дней" aria-label="Старше, дней">
           <input id="minimum" type="number" min="0" placeholder="Размер от, МБ" aria-label="Размер от, МБ">
         </div>
+        <div class="tools filters"><div class="tools" id="quick"></div>
+        <select id="group" aria-label="Группировка"><option value="">Без группировки</option><option value="project">По проектам</option><option value="agent">По агентам</option><option value="day">По дням</option></select>
+        <select id="pagesize" aria-label="Строк на странице"><option>25</option><option selected>50</option><option>100</option><option>250</option></select>
+        <button class="text-action" id="appearance">Вид таблицы</button></div>
         <div class="table-meta" id="table-meta" hidden>
           <span id="session-count"></span><span id="candidate-total"></span>
           <button type="button" class="text-action" id="open-temp">Временные папки</button>
@@ -103,8 +109,8 @@
   </aside>
 
   <div id="selection-bar" class="selection-bar" hidden>
-    <div><strong id="selection-count"></strong><span id="selection-breakdown"></span></div>
-    <div class="selection-actions"><button id="clear-selection" class="button ghost">Снять выбор</button><button id="preview-button" class="button primary">В корзину…</button><button id="permanent" class="button danger">Удалить навсегда…</button></div>
+    <div><strong id="selection-count"></strong><span id="selection-breakdown"></span><span id="estimate"></span></div>
+    <div class="selection-actions"><button id="archive" class="button ghost">Скачать ZIP</button><button id="clear-selection" class="button ghost">Снять выбор</button><button id="preview-button" class="button primary">В корзину…</button><button id="permanent" class="button danger">Удалить навсегда…</button></div>
   </div>
 
   <dialog id="options-dialog" aria-labelledby="options-title">
@@ -126,8 +132,12 @@
 
   <div id="toast" class="toast" hidden></div>
   <dialog id="library-dialog" aria-labelledby="library-title"></dialog>
+  <script type="application/json" id="table-view">{{table_view}}</script>
   <script src="/static/library.js?v={{version}}"></script>
   <script src="/static/options.js?v={{version}}"></script>
+  <dialog id="workspace-dialog"></dialog>
+  <script src="/static/journal.js?v={{version}}"></script>
+  <script src="/static/workspace.js?v={{version}}"></script>
   <script src="/static/app.js?v={{version}}"></script>
 </body>
 </html>

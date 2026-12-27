@@ -195,13 +195,13 @@ class EventExtractor:
         self.db = db
         self.cache_enabled = db.settings().get("cache_enabled", True)
 
-    def extract(self, path_value: str) -> list[dict[str, Any]]:
+    def extract(self, path_value: str, *, refresh=False) -> list[dict[str, Any]]:
         path = Path(path_value)
         try:
             metadata = path.stat()
         except OSError as exc:
             return [{"kind": "warning", "source": path_value, "line": 0, "warning": str(exc)}]
-        cached = self.db.get_file_events(path_value) if self.cache_enabled else None
+        cached = self.db.get_file_events(path_value) if self.cache_enabled and not refresh else None
         if (
             cached
             and (path.suffix != ".jsonl" or cached.get("prefix_digest"))

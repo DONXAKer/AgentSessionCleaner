@@ -46,6 +46,23 @@ def select_sessions(
     return sorted(result, key=lambda s: s["updated_at"] or s["created_at"] or 0, reverse=desc)
 
 
+def protected_recent(rows, keep):
+    if not keep:
+        return set()
+    counts = {}
+    protected = set()
+    for row in sorted(
+        rows, key=lambda r: (r["updated_at"] or r["created_at"] or 0, r["id"]), reverse=True
+    ):
+        if not row["cwd"]:
+            continue
+        key = Path(row["cwd"])
+        counts[key] = counts.get(key, 0) + 1
+        if counts[key] <= keep:
+            protected.add(row["id"])
+    return protected
+
+
 def project_paths(rows):
     paths = {p for row in rows for p in (row["cwd"], *row["workspace_roots"]) if p}
     return {canonical(p) for p in paths if Path(p).is_absolute() and Path(p) != Path(Path(p).anchor)}

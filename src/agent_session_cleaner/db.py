@@ -121,6 +121,7 @@ class Database:
                 """
             )
 
+            db.execute("CREATE TABLE IF NOT EXISTS scan_checkpoint(id TEXT PRIMARY KEY)")
             db.execute("BEGIN IMMEDIATE")
             if "prefix_digest" not in {
                 row["name"] for row in db.execute("PRAGMA table_info(file_event_cache)")
@@ -164,8 +165,14 @@ class Database:
                 (scan_id, json.dumps(progress)),
             )
 
+    def checkpoint(self):
+        with self._connect() as db:
+            return {r[0] for r in db.execute("SELECT id FROM scan_checkpoint")}
+
     def interrupt_scans(self):
         with self._connect() as db:
+            db.execute("""INSERT OR IGNORE INTO scan_checkpoint
+                SELECT id FROM live_sessions WHERE json_extract(data,'$.analysis')='ready'""")
             db.execute("DELETE FROM live_sessions")
             db.execute("DELETE FROM scan_progress")
             db.execute(
@@ -188,6 +195,8 @@ class Database:
 
     def finish_scan(self, scan_id: str, status: str, agent_errors: dict[str, str]) -> None:
         with self._connect() as db:
+            if status.startswith("completed"):
+                db.execute("DELETE FROM scan_checkpoint")
             db.execute("DELETE FROM live_sessions WHERE scan_id=?", (scan_id,))
             db.execute("DELETE FROM scan_progress WHERE scan_id=?", (scan_id,))
             db.execute(

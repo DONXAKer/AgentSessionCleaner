@@ -11,7 +11,7 @@ from .adapters import build_adapters
 from .adapters.base import Adapter, process_session_ids, recently_written
 from .db import Database
 from .filesystem import identity, remove
-from .reports import folder_kind, project_paths
+from .reports import folder_kind, project_paths, protected_recent
 from .system import canonical, linked, system_path, temp_roots, unsafe_path
 
 
@@ -127,6 +127,7 @@ class Policy:
         cfg = db.settings()
         self.agent_roots.update(a.root.resolve() for a in build_adapters() if a.name != "aider")
         self.agent_roots.update(canonical(v) for k, v in cfg.get("roots", {}).items() if k != "aider")
+        self.recent = protected_recent(self.sessions.values(), cfg.get("keep_last", 0))
         self.excluded = set(cfg.get("excluded", []))
         self.protected = [Path(p).resolve() for p in self.excluded if Path(p).is_absolute()]
         self.protected.append(db.path.resolve())
@@ -157,6 +158,8 @@ class Policy:
 
     def inactive_reason(self, uid):
         s = self.sessions[uid]
+        if uid in self.recent:
+            return "Сохранена как одна из последних сессий проекта"
         if uid in self.excluded or (
             s["cwd"] and any(Path(s["cwd"]).resolve().is_relative_to(p) for p in self.protected)
         ):
@@ -466,6 +469,13 @@ class CleanupService:
             if self.db.latest_scan()["id"] != preview["scan_id"]:
                 raise ValueError("Список обновился. Выберите объекты заново.")
 
+            if (
+                preview["mode"] == "trash"
+                and os.name == "nt"
+                and send2trash.__module__.endswith(".legacy")
+            ):
+                raise OSError("Установите pywin32 для проверки переноса в корзину")
+
         def primary(item):
             return (
                 item["type"] == "session"
@@ -480,8 +490,6 @@ class CleanupService:
                 if primary(item) and uid in failed:
                     raise ValueError("Журнал сохранён из-за ошибки очистки связанных данных")
                 trash = send2trash if preview["mode"] == "trash" else None
-                if trash and os.name == "nt" and trash.__module__.endswith(".legacy"):
-                    raise OSError("Установите pywin32 для проверки переноса в корзину")
                 remove(item, trash, lambda: validate(item))
             except Exception as exc:
                 if item["type"] == "session":

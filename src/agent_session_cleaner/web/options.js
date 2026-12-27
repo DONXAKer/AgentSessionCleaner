@@ -5,7 +5,7 @@
     external: "Вне проекта и TEMP", session: "Журналы и хранилища сессий", blocked: "Защищённые объекты"
   };
   let version = 0;
-  window.chooseCleanup = async ({api, esc, formatBytes, selection, preview}) => {
+  window.chooseCleanup = async ({api, esc, formatBytes, selection, preview, kind}) => {
     const current = ++version;
     const dialog = $("options-dialog"), content = $("options-content"), review = $("review-options");
     $("cancel-options").onclick = () => dialog.close();
@@ -21,6 +21,11 @@
       return;
     }
     if (!dialog.open || current !== version) return;
+    if(kind){
+      items=items.filter(i=>selection.candidate_ids.includes(i.id) ||
+        (kind==="not-temporary"?["project","external"].includes(i.kind):i.kind===kind));
+      selection.temporary_only=kind==="temporary";
+    }
     const groups = {};
     items.forEach((item, index) => {
       item.index = index;

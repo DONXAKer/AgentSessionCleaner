@@ -50,6 +50,131 @@ class Cleaner(unittest.TestCase):
         self.c = Candidate(self.s.uid, str(self.folder), "command", exists=True, is_dir=True)
         self.db.replace_scan_data(self.sid, [self.s], [self.c])
 
+    def test_table_view_survives_port_change(self):
+        try:
+            from fastapi.testclient import TestClient
+        except (RuntimeError, ImportError):
+            self.skipTest("Install httpx for API tests")
+        view = dict(
+            order=[1, 3, 2, 4, 5, 6, 7], size="100", theme="dark", sort="title-asc", hidden={"3": True}
+        )
+        with TestClient(
+            create_app(self.db, [self.adapter], "token"), base_url="http://127.0.0.1:8000"
+        ) as client:
+            self.assertEqual(client.put("/api/view", json=view).status_code, 401)
+            client.headers["x-cleaner-token"] = "token"
+            client.put("/api/view", json=view).raise_for_status()
+            for bad in (dict(order=[1] * 7), dict(hidden={"1": True}), dict(widths={"3": -1})):
+                self.assertEqual(client.put("/api/view", json={**view, **bad}).status_code, 400)
+        with TestClient(
+            create_app(self.db, [self.adapter], "other"), base_url="http://127.0.0.1:8001"
+        ) as client:
+            self.assertIn('"sort": "title-asc"', client.get("/").text)
+
+    def test_dashboard_and_journal(self):
+        try:
+            from fastapi.testclient import TestClient
+        except (RuntimeError, ImportError):
+            self.skipTest("Install httpx for API tests")
+        with self.file.open("a", encoding="utf-8") as f:
+            f.write(
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {"role": "user", "content": [{"text": "Read me"}]},
+                    }
+                )
+                + "\n"
+            )
+        os.utime(self.file, (1, 1))
+        self.s.cwd = str(self.root / "project")
+        self.s.workspace_roots = []
+        child = self.folder / "child"
+        child.mkdir()
+        self.c.size = 40
+        inferred = Candidate(self.s.uid, str(child), "inferred", exists=True, is_dir=True, size=20)
+        self.db.replace_scan_data(
+            self.sid, [self.s, Session("codex", "other", "Test", "")], [self.c, inferred]
+        )
+        app = create_app(self.db, [self.adapter], "token")
+        with (
+            TestClient(app, base_url="http://127.0.0.1", headers={"X-Cleaner-Token": "token"}) as client,
+            patch("agent_session_cleaner.cleanup.temp_roots", return_value={self.root}),
+            patch("agent_session_cleaner.app.temp_roots", return_value={self.root}),
+            patch("agent_session_cleaner.cleanup.system_path", return_value=False),
+        ):
+            rows = client.get("/api/sessions?kind=temporary&group=agent&limit=1").json()
+            self.assertEqual(rows["inventory_count"], 2)
+            self.assertEqual(rows["total"], 1)
+            self.assertEqual(rows["sessions"][0]["group_label"], "codex")
+            self.assertEqual(rows["selectable_ids"], [self.s.uid])
+            url = "?scan_id=" + self.sid
+            report = client.get("/api/recommendations" + url).json()
+            self.assertEqual(report["temporary"], 40)
+            self.assertEqual(report["available"], 0)
+            self.assertFalse(any(i["auto"] for i in report["items"]))
+            journal = client.get("/api/journal" + url + "&uid=" + self.s.uid).json()
+            self.assertIn("Read me", journal["dialog"][0])
+            self.assertTrue(journal["errors"])
+            self.assertTrue(
+                client.post("/api/export" + url, json=[self.s.uid]).content.startswith(b"PK")
+            )
+            self.assertIn("completed", client.get("/api/scans/" + self.sid + "/events").text)
+            client.put("/api/settings", json={"keep_last": 1}).raise_for_status()
+            self.assertNotIn(self.s.uid, client.get("/api/sessions").json()["selectable_ids"])
+            self.assertTrue(self.service.policy(self.sid).inactive_reason(self.s.uid))
+
+    def test_pause_resume_cancel(self):
+        from threading import Event
+        from time import monotonic, sleep
+
+        started, release = Event(), Event()
+
+        def discover(processes, on_found):
+            started.set()
+            release.wait(2)
+            on_found(self.s)
+            return [self.s]
+
+        scanner = Scanner(self.db, [self.adapter])
+        with patch.object(self.adapter, "discover", side_effect=discover), ThreadPoolExecutor(1) as pool:
+            sid = scanner.start(pool)
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertTrue(scanner.control(sid, "pause"))
+                release.set()
+                until = monotonic() + 3
+                while not self.db.get_scan(sid).get("progress", {}).get("paused"):
+                    self.assertLess(monotonic(), until)
+                    sleep(0.02)
+                self.assertFalse(scanner.control("other", "resume"))
+                self.assertTrue(scanner.control(sid, "resume"))
+            except BaseException:
+                scanner.control(sid, "cancel")
+                raise
+        self.assertEqual(self.db.get_scan(sid)["status"], "completed")
+        started.clear()
+        release.clear()
+        with patch.object(self.adapter, "discover", side_effect=discover), ThreadPoolExecutor(1) as pool:
+            sid = scanner.start(pool)
+            self.assertTrue(started.wait(2))
+            self.assertTrue(scanner.control(sid, "cancel"))
+            release.set()
+        self.assertEqual(self.db.get_scan(sid)["status"], "interrupted")
+
+    def test_checkpoint_recovery(self):
+        from agent_session_cleaner.scanner import ScanProgress
+
+        live = self.db.create_scan()
+        progress = ScanProgress(self.db, live, [self.adapter])
+        progress.stage_row(self.s, {})
+        progress.flush()
+        scanner = Scanner(self.db, [self.adapter])
+        scanner.recover()
+        self.assertIn(self.s.uid, self.db.checkpoint())
+        scanner.start()
+        self.assertFalse(self.db.checkpoint())
+
     def preview(self):
         return self.service.preview(self.sid, [], [self.c.id], "permanent")
 

@@ -32,6 +32,18 @@ class LibraryTests(unittest.TestCase):
     def detail(self, name):
         return self.lib.detail(next(i["id"] for i in self.lib.listing()["items"] if i["name"] == name))
 
+    def test_edit_with_backup(self):
+        for name, path in [("report", self.skill / "SKILL.md"), ("helper", self.agent)]:
+            old = path.read_bytes()
+            info = self.detail(name)
+            edited = self.lib.edit(info["id"], info["revision"], 'New "text"\nLine 2')
+            self.assertEqual(Path(edited["backup"]).read_bytes(), old)
+            current = self.detail(name)
+            self.assertEqual(current["text"], 'New "text"\nLine 2')
+            self.assertEqual(current["description"], info["description"])
+            with self.assertRaises(ValueError):
+                self.lib.edit(info["id"], info["revision"], "stale")
+
     def test_metadata(self):
         item = self.detail("helper")
         self.assertEqual(item["model"], "default-1")

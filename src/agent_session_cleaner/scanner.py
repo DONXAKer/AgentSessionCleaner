@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic, perf_counter
@@ -20,6 +22,10 @@ from .system import canonical, unsafe_path, temp_roots
 from .reports import folder_kind, folder_summary, project_paths
 
 
+class Cancelled(Exception):
+    pass
+
+
 class ScanProgress:
     def __init__(self, db, scan_id, adapters):
         self.db = db
@@ -29,17 +35,48 @@ class ScanProgress:
         self.current = None
         self.next_update = 0.0
         self.pending = []
+        self.started = perf_counter()
+        self.paused = Event()
+        self.cancelled = Event()
+        self.resumed = 0
+        self.duration_paused = 0
         self.flush_after = 0
 
     def publish(self, *, force=False):
+        if self.cancelled.is_set():
+            raise Cancelled
+        if self.paused.is_set():
+            self.flush()
+            self.write()
+            paused_at = perf_counter()
+            while self.paused.is_set():
+                if self.cancelled.wait(0.1):
+                    raise Cancelled
+            self.duration_paused += perf_counter() - paused_at
+            force = True
         now = monotonic()
         if not force and now < self.next_update:
             return
+        self.write()
+        self.next_update = now + 0.3
+
+    def write(self):
+        elapsed = int(perf_counter() - self.started - self.duration_paused)
+        found = sum(a["found"] for a in self.agents.values())
+        done = sum(a["processed"] for a in self.agents.values())
+        eta = int(elapsed * (found - done) / done) if done and self.stage == "analysis" else None
         self.db.update_progress(
             self.scan_id,
-            {"stage": self.stage, "current": self.current, "agents": self.agents},
+            {
+                "stage": self.stage,
+                "current": self.current,
+                "agents": self.agents,
+                "elapsed": elapsed,
+                "eta": eta,
+                "paused": self.paused.is_set(),
+                "resumed": self.resumed,
+            },
         )
-        self.next_update = now + 0.3
 
     def found(self, session):
         self.agents[self.current]["found"] += 1
@@ -72,6 +109,20 @@ class Scanner:
         self.db = db
         self.adapters = adapters
         self.priority = (None, ())
+        self.active = None
+        self.provider = None
+        self.done = set()
+
+    def control(self, scan_id, command):
+        progress = self.active
+        if not progress or progress.scan_id != scan_id or progress.stage == "saving":
+            return False
+        {
+            "pause": progress.paused.set,
+            "resume": progress.paused.clear,
+            "cancel": progress.cancelled.set,
+        }[command]()
+        return True
 
     def prioritize(self, scan_id, ids):
         self.priority = (scan_id, tuple(ids))
@@ -79,7 +130,15 @@ class Scanner:
     def ordered(self, scan_id, sessions):
         queue = OrderedDict(
             (s.uid, s)
-            for s in sorted(sessions, key=lambda s: s.updated_at or s.created_at or 0, reverse=True)
+            for s in sorted(
+                sessions,
+                key=lambda s: (
+                    s.agent == self.provider,
+                    s.uid not in self.done,
+                    s.updated_at or s.created_at or 0,
+                ),
+                reverse=True,
+            )
         )
         previous = None
         while queue:
@@ -101,7 +160,7 @@ class Scanner:
         except Busy:
             pass
 
-    def start(self, executor=None):
+    def start(self, executor=None, provider=None):
         # Keep ownership from reservation until the worker has finished, even
         # across processes. Kernel releases the lock on abnormal termination.
         owner = ExitStack()
@@ -109,6 +168,7 @@ class Scanner:
         try:
             owner.enter_context(self._lock())
             self.db.interrupt_scans()
+            self.provider = provider
             scan_id = self.db.create_scan()
             if executor is not None:
                 future = executor.submit(self.run, scan_id)
@@ -125,8 +185,12 @@ class Scanner:
         sessions: list[Session] = []
         candidates: list[Candidate] = []
         agent_errors: dict[str, str] = {}
-        progress = ScanProgress(self.db, scan_id, self.adapters)
+        adapters = sorted(self.adapters, key=lambda a: a.name != self.provider)
+        progress = ScanProgress(self.db, scan_id, adapters)
+        self.active = progress
         try:
+            self.done = self.db.checkpoint()
+            progress.resumed = len(self.done)
             progress.publish()
             try:
                 process_output = process_session_ids()
@@ -134,7 +198,7 @@ class Scanner:
                 agent_errors["processes"] = str(exc)
                 process_output = set()
             progress.stage = "discovery"
-            for adapter in self.adapters:
+            for adapter in adapters:
                 progress.current = adapter.name
                 progress.publish(force=True)
                 seen = set()
@@ -148,6 +212,8 @@ class Scanner:
                         sessions.append(session)
                         if not progress.agents[adapter.name]["found"]:
                             progress.stage_row(session)
+                except Cancelled:
+                    raise
                 except Exception as exc:
                     agent_errors[adapter.name] = str(exc)
                 counts = progress.agents[adapter.name]
@@ -195,21 +261,41 @@ class Scanner:
             progress.stage = "analysis"
             extractor = EventExtractor(self.db)
             path_cache = {}
-            for session in self.ordered(scan_id, sessions):
-                if progress.current != session.agent:
-                    progress.current = session.agent
-                    progress.publish(force=True)
+
+            def analyze(session):
                 if session.agent in writable:
                     session.storage_size = paths_size(session.storage_paths, session.size_warning)
                 events = []
                 for path in session.event_files:
                     try:
-                        events.extend(extractor.extract(path))
+                        events.extend(extractor.extract(path, refresh=session.agent == self.provider))
                     except Exception as exc:
                         events.append(
                             {"kind": "warning", "source": path, "line": 0, "warning": str(exc)}
                         )
                 found_dirs = build_candidates(session, events, path_cache)
+                return found_dirs
+
+            def results():
+                ordered = self.ordered(scan_id, sessions)
+                if len(sessions) < 3:
+                    for session in ordered:
+                        yield session, analyze(session)
+                    return
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    pending = []
+                    for session in ordered:
+                        pending.append((session, pool.submit(analyze, session)))
+                        if len(pending) == 2:
+                            row, future = pending.pop(0)
+                            yield row, future.result()
+                    for row, future in pending:
+                        yield row, future.result()
+
+            for session, found_dirs in results():
+                if progress.current != session.agent:
+                    progress.current = session.agent
+                    progress.publish(force=True)
                 candidates.extend(found_dirs)
                 details = [
                     dict(c.as_dict(), kind=folder_kind(canonical(c.path), projects, temps))
@@ -227,6 +313,12 @@ class Scanner:
             self.db.finish_scan(scan_id, status, agent_errors)
             if not agent_errors:
                 self.db.maintain()
+        except Cancelled:
+            progress.flush()
+            self.db.interrupt_scans()
         except Exception as exc:
             agent_errors["scanner"] = str(exc)
             self.db.finish_scan(scan_id, "failed", agent_errors)
+
+        finally:
+            self.active = None

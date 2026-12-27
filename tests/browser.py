@@ -48,6 +48,10 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
 
         def route(r):
             req = r.request
+            # TestClient buffers streaming responses. Exercise the polling fallback here.
+            if req.url.endswith("/events"):
+                r.fulfill(status=503, body="")
+                return
             response = client.request(
                 req.method, req.url, headers=req.headers, content=req.post_data_buffer
             )
@@ -55,6 +59,20 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
 
         page.route("**/*", route)
         page.goto("http://127.0.0.1/?token=local")
+        with page.expect_response("**/api/view") as response:
+            page.locator("#pagesize").select_option("25")
+        assert response.value.ok
+        page.reload()
+        expect(page.locator("#pagesize")).to_have_value("25")
+        expect(page.locator("#sessions-body .session-check")).to_have_count(25)
+        page.locator("#group").select_option("agent")
+        expect(page.locator(".group-row")).to_have_text("codex")
+        page.locator("#path-filter").select_option("temporary")
+        expect(page.locator("#sessions-body .session-check")).to_have_count(1)
+        page.locator("#path-filter").select_option("")
+        page.locator("#group").select_option("")
+        page.locator("#pagesize").select_option("50")
+        expect(page.locator("#sessions-body .session-check")).to_have_count(50)
         page.locator("#open-temp").click()
         expect(page.locator("#select-temp")).to_contain_text("(53)")
         page.locator("#select-temp").click()
